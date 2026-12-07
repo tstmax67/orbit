@@ -19,6 +19,8 @@ pub enum AppEvent {
     WifiScanResult(Vec<AccessPoint>),
     SavedNetworksResult(Vec<SavedNetwork>),
     NetworkDetailsResult(NetworkDetails),
+    WifiScanFinished,
+    BtScanFinished,
     BtScanResult(Vec<BluetoothDevice>),
     BtDeviceDetailsResult(BluetoothDeviceDetails),
     WifiPowerState(bool),
@@ -276,6 +278,12 @@ fn setup_events_receiver(
                 }
                 AppEvent::NetworkDetailsResult(details) => {
                     win.show_network_details(&details);
+                }
+                AppEvent::WifiScanFinished => {
+                    win.network_list().set_scanning(false);
+                }
+                AppEvent::BtScanFinished => {
+                    win.device_list().set_scanning(false);
                 }
                 AppEvent::BtDeviceDetailsResult(details) => {
                     win.show_device_details(&details);
@@ -900,19 +908,27 @@ fn setup_ui_callbacks(
     let nm_scan = nm.clone();
     let rt_scan = rt.clone();
     let tx_scan = tx.clone();
+    let net_list_scan = win.network_list().clone();
     win.network_list().scan_button().connect_clicked(move |_| {
+        if net_list_scan.is_scanning() {
+            return;
+        }
+        net_list_scan.set_scanning(true);
         let nm = nm_scan.clone();
         let rt = rt_scan.clone();
         let tx = tx_scan.clone();
         std::thread::spawn(move || {
-            let nm_guard = nm.lock().unwrap();
-            if let Some(ref nm_inst) = *nm_guard {
+            // Take a handle and release the lock so the 1.5s wait below
+            // doesn't block every other NetworkManager action.
+            let nm_inst = { let guard = nm.lock().unwrap(); let inst = (*guard).clone(); inst };
+            if let Some(nm_inst) = nm_inst {
                 let _ = rt.block_on(async { nm_inst.scan().await });
                 std::thread::sleep(std::time::Duration::from_millis(1500));
                 if let Ok(aps) = rt.block_on(async { nm_inst.get_access_points().await }) {
                     let _ = tx.send_blocking(AppEvent::WifiScanResult(aps));
                 }
             }
+            let _ = tx.send_blocking(AppEvent::WifiScanFinished);
         });
     });
 
@@ -1202,13 +1218,19 @@ fn setup_ui_callbacks(
     let tx_bt = tx.clone();
     let dev_list = win.device_list().clone();
     win.device_list().scan_button().connect_clicked(move |_| {
+        if dev_list.is_scanning() {
+            return;
+        }
+        dev_list.set_scanning(true);
         dev_list.show_scanning();
         let bt = bt_scan.clone();
         let rt = rt_bt.clone();
         let tx = tx_bt.clone();
         std::thread::spawn(move || {
-            let bt_guard = bt.lock().unwrap();
-            if let Some(ref bt_inst) = *bt_guard {
+            // Release the lock during the 5s discovery window so pairing,
+            // connecting and the periodic refresh aren't blocked meanwhile.
+            let bt_inst = { let guard = bt.lock().unwrap(); let inst = (*guard).clone(); inst };
+            if let Some(bt_inst) = bt_inst {
                 let _ = rt.block_on(async { bt_inst.start_discovery().await });
                 std::thread::sleep(std::time::Duration::from_secs(5));
                 let _ = rt.block_on(async { bt_inst.stop_discovery().await });
@@ -1216,6 +1238,7 @@ fn setup_ui_callbacks(
                     let _ = tx.send_blocking(AppEvent::BtScanResult(devices));
                 }
             }
+            let _ = tx.send_blocking(AppEvent::BtScanFinished);
         });
     });
     

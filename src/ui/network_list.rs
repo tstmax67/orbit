@@ -4,12 +4,13 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::collections::HashMap;
 use crate::dbus::network_manager::{AccessPoint, SecurityType};
+use super::scan_button::ScanButton;
 
 #[derive(Clone)]
 pub struct NetworkList {
     container: gtk::Box,
     list_box: gtk::Box,
-    scan_button: gtk::Button,
+    scan: ScanButton,
     search_entry: gtk::SearchEntry,
     networks: Rc<RefCell<Vec<AccessPoint>>>,
     row_actions: Rc<RefCell<HashMap<String, gtk::Box>>>,
@@ -95,13 +96,7 @@ impl NetworkList {
             .spacing(8)
             .build();
         
-        let scan_button = gtk::Button::builder()
-            .label(" Scan")
-            .icon_name("view-refresh-symbolic")
-            .css_classes(["orbit-button", "primary", "flat"])
-            .hexpand(true)
-            .tooltip_text("Scan for Networks")
-            .build();
+        let scan = ScanButton::new("Scan", "Scanning…", "Scan for Networks");
 
         let hidden_button = gtk::Button::builder()
             .label(" Hidden")
@@ -117,7 +112,7 @@ impl NetworkList {
             .tooltip_text("Saved Networks")
             .build();
         
-        footer.append(&scan_button);
+        footer.append(scan.button());
         footer.append(&hidden_button);
         footer.append(&saved_button);
         container.append(&footer);
@@ -125,7 +120,7 @@ impl NetworkList {
         let list = Self {
             container,
             list_box,
-            scan_button,
+            scan,
             search_entry: search_entry.clone(),
             networks: Rc::new(RefCell::new(Vec::new())),
             row_actions: Rc::new(RefCell::new(HashMap::new())),
@@ -506,7 +501,15 @@ impl NetworkList {
     }
     
     pub fn scan_button(&self) -> &gtk::Button {
-        &self.scan_button
+        self.scan.button()
+    }
+
+    pub fn is_scanning(&self) -> bool {
+        self.scan.is_scanning()
+    }
+
+    pub fn set_scanning(&self, scanning: bool) {
+        self.scan.set_scanning(scanning);
     }
     
     pub fn set_on_connect<F: Fn(AccessPoint) + 'static>(&self, callback: F) {

@@ -694,6 +694,16 @@ window switch.orbit-toggle-switch:checked:not(:backdrop) slider {{
     opacity: 0.4;
     transition: opacity 0.2s ease;
 }}
+
+/* Refresh / scan icon spinner (only animates while .spinning is set) */
+@keyframes orbit-spin {{
+    from {{ -gtk-icon-transform: rotate(0deg); }}
+    to {{ -gtk-icon-transform: rotate(360deg); }}
+}}
+
+.orbit-refresh-icon.spinning {{
+    animation: orbit-spin 0.9s linear infinite;
+}}
 "#,
             panel_bg = panel_bg,
             section_bg = section_bg,

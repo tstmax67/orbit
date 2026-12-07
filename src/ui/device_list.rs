@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::collections::HashMap;
 use crate::dbus::bluez::{BluetoothDevice, DeviceType};
+use super::scan_button::ScanButton;
 
 #[derive(Clone)]
 pub enum DeviceAction {
@@ -17,7 +18,7 @@ pub enum DeviceAction {
 pub struct DeviceList {
     container: gtk::Box,
     list_box: gtk::Box,
-    scan_button: gtk::Button,
+    scan: ScanButton,
     devices: Rc<RefCell<Vec<BluetoothDevice>>>,
     row_actions: Rc<RefCell<HashMap<String, gtk::Box>>>,
     on_action: Rc<RefCell<Option<Rc<dyn Fn(String, DeviceAction)>>>>,
@@ -55,19 +56,15 @@ impl DeviceList {
             .margin_top(8)
             .build();
         
-        let scan_button = gtk::Button::builder()
-            .label(" Scan for Devices")
-            .css_classes(["orbit-button", "primary", "flat"])
-            .hexpand(true)
-            .build();
+        let scan = ScanButton::new("Scan for Devices", "Scanning…", "Scan for Bluetooth devices");
         
-        footer.append(&scan_button);
+        footer.append(scan.button());
         container.append(&footer);
         
         let list = Self {
             container,
             list_box,
-            scan_button,
+            scan,
             devices: Rc::new(RefCell::new(Vec::new())),
             row_actions: Rc::new(RefCell::new(HashMap::new())),
             on_action: Rc::new(RefCell::new(None)),
@@ -97,6 +94,11 @@ impl DeviceList {
     }
     
     pub fn show_scanning(&self) {
+        // With devices already listed the spinning scan button is enough
+        // feedback; avoid tearing the list down and rebuilding it.
+        if !self.devices.borrow().is_empty() {
+            return;
+        }
         while let Some(child) = self.list_box.first_child() {
             self.list_box.remove(&child);
         }
@@ -418,7 +420,15 @@ impl DeviceList {
     }
     
     pub fn scan_button(&self) -> &gtk::Button {
-        &self.scan_button
+        self.scan.button()
+    }
+
+    pub fn is_scanning(&self) -> bool {
+        self.scan.is_scanning()
+    }
+
+    pub fn set_scanning(&self, scanning: bool) {
+        self.scan.set_scanning(scanning);
     }
     
     pub fn set_on_action<F: Fn(String, DeviceAction) + 'static>(&self, callback: F) {
