@@ -11,6 +11,7 @@ pub struct SavedNetworksList {
     networks: Rc<RefCell<Vec<SavedNetwork>>>,
     on_autoconnect_toggle: Rc<RefCell<Option<Rc<dyn Fn(String, bool)>>>>,
     on_forget: Rc<RefCell<Option<Rc<dyn Fn(String)>>>>,
+    on_details: Rc<RefCell<Option<Rc<dyn Fn(SavedNetwork)>>>>,
 }
 
 impl SavedNetworksList {
@@ -27,7 +28,7 @@ impl SavedNetworksList {
             .hexpand(true)
             .hscrollbar_policy(gtk::PolicyType::Never)
             .min_content_height(350)
-            .min_content_width(340)
+            .min_content_width(300)
             .height_request(350)
             .css_classes(["orbit-scrolled"])
             .build();
@@ -51,6 +52,7 @@ impl SavedNetworksList {
             networks: Rc::new(RefCell::new(Vec::new())),
             on_autoconnect_toggle: Rc::new(RefCell::new(None)),
             on_forget: Rc::new(RefCell::new(None)),
+            on_details: Rc::new(RefCell::new(None)),
         };
         
         list.show_loading();
@@ -208,6 +210,7 @@ impl SavedNetworksList {
             .label(&status_text)
             .css_classes(["orbit-status"])
             .halign(gtk::Align::Start)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
             .build();
         if network.autoconnect && !network.is_active {
             status.add_css_class("orbit-status-accent");
@@ -254,6 +257,18 @@ impl SavedNetworksList {
             }
         });
         
+        let network_details = network.clone();
+        let on_details = self.on_details.clone();
+        let row_click = gtk::GestureClick::new();
+        row_click.connect_released(move |_, _, _, _| {
+            if let Some(callback) = on_details.borrow().as_ref() {
+                callback(network_details.clone());
+            }
+        });
+        row.add_controller(row_click);
+        row.set_cursor_from_name(Some("pointer"));
+        row.set_tooltip_text(Some("Click for details"));
+
         let path_forget = network.path.clone();
         let on_forget = self.on_forget.clone();
         forget_btn.connect_clicked(move |_| {
@@ -275,5 +290,9 @@ impl SavedNetworksList {
 
     pub fn set_on_forget<F: Fn(String) + 'static>(&self, callback: F) {
         *self.on_forget.borrow_mut() = Some(Rc::new(callback));
+    }
+
+    pub fn set_on_details<F: Fn(SavedNetwork) + 'static>(&self, callback: F) {
+        *self.on_details.borrow_mut() = Some(Rc::new(callback));
     }
 }

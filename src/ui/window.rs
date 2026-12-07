@@ -11,7 +11,7 @@ use super::network_list::NetworkList;
 use super::device_list::DeviceList;
 use super::saved_networks_list::SavedNetworksList;
 use super::vpn_list::VpnList;
-use crate::dbus::network_manager::{NetworkDetails, WiredProfile};
+use crate::dbus::network_manager::{NetworkDetails, SavedNetworkDetails, WiredProfile};
 
 pub struct OrbitWindow {
     window: ApplicationWindow,
@@ -26,6 +26,7 @@ pub struct OrbitWindow {
     details_revealer: gtk::Revealer,
     details_box: gtk::Box,
     details_content: gtk::Box,
+    details_scroll: gtk::ScrolledWindow,
     password_revealer: gtk::Revealer,
     password_box: gtk::Box,
     password_entry: gtk::PasswordEntry,
@@ -79,6 +80,7 @@ impl Clone for OrbitWindow {
             details_revealer: self.details_revealer.clone(),
             details_box: self.details_box.clone(),
             details_content: self.details_content.clone(),
+            details_scroll: self.details_scroll.clone(),
             password_revealer: self.password_revealer.clone(),
             password_box: self.password_box.clone(),
             password_entry: self.password_entry.clone(),
@@ -226,8 +228,16 @@ impl OrbitWindow {
             .spacing(4)
             .build();
         
+        // Scrollable so tall content never outgrows the window.
+        let details_scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .max_content_height(300)
+            .build();
+        details_scroll.set_child(Some(&details_content));
+
         details_box.append(&details_header_row);
-        details_box.append(&details_content);
+        details_box.append(&details_scroll);
         
         let details_revealer = gtk::Revealer::builder()
             .child(&details_box)
@@ -237,13 +247,6 @@ impl OrbitWindow {
             .valign(gtk::Align::End)
             .can_target(true)
             .build();
-        
-        let details_revealer_clone = details_revealer.clone();
-        details_close_icon_btn.connect_clicked(move |_| {
-            details_revealer_clone.set_reveal_child(false);
-        });
-        
-        overlay.add_overlay(&details_revealer);
         
         let password_box = gtk::Box::builder()
             .orientation(Orientation::Vertical)
@@ -496,6 +499,9 @@ impl OrbitWindow {
         
         overlay.add_overlay(&saved_revealer);
 
+        // Added after the saved overlay so details open on top of it.
+        overlay.add_overlay(&details_revealer);
+
         // Bluetooth Agent Overlay
         let bt_agent_box = gtk::Box::builder()
             .orientation(Orientation::Vertical)
@@ -680,6 +686,7 @@ impl OrbitWindow {
             details_revealer,
             details_box,
             details_content,
+            details_scroll,
             password_revealer,
             password_box,
             password_entry,
@@ -723,7 +730,7 @@ impl OrbitWindow {
         key_controller.connect_key_pressed(move |_, key, _, _| {
             if key == gtk4::gdk::Key::Escape {
                 if win_clone.details_revealer.reveals_child() {
-                    win_clone.details_revealer.set_reveal_child(false);
+                    win_clone.close_details();
                     return gtk4::glib::Propagation::Stop;
                 }
                 if win_clone.password_revealer.reveals_child() {
@@ -770,6 +777,11 @@ impl OrbitWindow {
         });
         window.add_controller(key_controller);
         
+        let win_details_close = win.clone();
+        details_close_icon_btn.connect_clicked(move |_| {
+            win_details_close.close_details();
+        });
+
         win.apply_effects_mode();
         win.apply_position();
         win.apply_theme();
@@ -799,6 +811,11 @@ impl OrbitWindow {
 
     pub fn refresh_interval_secs(&self) -> u32 {
         self.config.borrow().refresh_interval_secs.max(2)
+    }
+
+    /// Closes the details overlay. A saved networks list underneath stays open.
+    pub fn close_details(&self) {
+        self.details_revealer.set_reveal_child(false);
     }
 
     pub fn apply_theme(&self) {
@@ -1086,6 +1103,11 @@ impl OrbitWindow {
                 .build();
             value_widget.set_ellipsize(gtk::pango::EllipsizeMode::End);
             value_widget.set_wrap(true);
+
+            // Everything except the connection speed (and empty "N/A" values) is click-to-copy.
+            if label != "Speed" && value != "N/A" {
+                make_copyable(&value_widget, value.to_string());
+            }
             
             row.append(&icon);
             row.append(&label_widget);
@@ -1095,6 +1117,81 @@ impl OrbitWindow {
         
         self.password_revealer.set_reveal_child(false);
         self.saved_revealer.set_reveal_child(false);
+        self.hidden_revealer.set_reveal_child(false);
+        self.error_revealer.set_reveal_child(false);
+        self.details_revealer.set_reveal_child(true);
+    }
+
+    pub fn show_saved_network_details(&self, details: &SavedNetworkDetails) {
+        while let Some(child) = self.details_content.first_child() {
+            self.details_content.remove(&child);
+        }
+
+        let password_text: String = match (&details.password, details.security.as_str()) {
+            (Some(password), _) => password.clone(),
+            (None, "Open") => "None".to_string(),
+            (None, "Enterprise") => "Managed by network".to_string(),
+            (None, _) => "Not available".to_string(),
+        };
+
+        let rows: [(&str, &str, &str); 6] = [
+            ("Network", details.ssid.as_str(), "network-wireless-symbolic"),
+            ("Encryption", details.security.as_str(), "security-high-symbolic"),
+            ("Password", password_text.as_str(), "dialog-password-symbolic"),
+            ("Hidden", if details.hidden { "Yes" } else { "No" }, "network-wireless-encrypted-symbolic"),
+            ("Auto-connect", if details.autoconnect { "Yes" } else { "No" }, "system-run-symbolic"),
+            ("Last connected", details.last_connected.as_str(), "document-open-recent-symbolic"),
+        ];
+
+        for (label, value, icon_name) in rows {
+            let row = gtk::Box::builder()
+                .orientation(Orientation::Horizontal)
+                .css_classes(["orbit-details-row"])
+                .spacing(8)
+                .build();
+
+            let icon = gtk::Image::builder()
+                .icon_name(icon_name)
+                .pixel_size(16)
+                .css_classes(["orbit-detail-icon"])
+                .valign(gtk::Align::Center)
+                .build();
+
+            let label_widget = gtk::Label::builder()
+                .label(label)
+                .css_classes(["orbit-detail-label"])
+                .halign(gtk::Align::Start)
+                .hexpand(true)
+                .build();
+
+            let value_widget = gtk::Label::builder()
+                .label(value)
+                .css_classes(["orbit-detail-value"])
+                .halign(gtk::Align::End)
+                .build();
+            value_widget.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            value_widget.set_wrap(true);
+
+            row.append(&icon);
+            row.append(&label_widget);
+            row.append(&value_widget);
+
+            // SSID and password are click-to-copy.
+            if label == "Network" {
+                make_copyable(&value_widget, details.ssid.clone());
+            } else if label == "Password" {
+                if let Some(password) = details.password.clone() {
+                    value_widget.set_ellipsize(gtk::pango::EllipsizeMode::None);
+                    value_widget.set_wrap_mode(gtk::pango::WrapMode::Char);
+                    value_widget.set_max_width_chars(24);
+                    make_copyable(&value_widget, password);
+                }
+            }
+
+            self.details_content.append(&row);
+        }
+
+        self.password_revealer.set_reveal_child(false);
         self.hidden_revealer.set_reveal_child(false);
         self.error_revealer.set_reveal_child(false);
         self.details_revealer.set_reveal_child(true);
@@ -1514,6 +1611,28 @@ impl OrbitWindow {
         self.header.set_tab(tab_name);
         self.stack.set_visible_child_name(tab_name);
     }
+}
+
+/// Makes a label click-to-copy: it takes the theme color on hover and shows
+/// "Copied!" for a moment after a click.
+fn make_copyable(label: &gtk::Label, text: String) {
+    label.add_css_class("orbit-copyable");
+    label.set_cursor_from_name(Some("pointer"));
+    label.set_tooltip_text(Some("Click to copy"));
+
+    let click = gtk::GestureClick::new();
+    let target = label.clone();
+    click.connect_released(move |_, _, _, _| {
+        target.clipboard().set_text(&text);
+        target.set_label("Copied!");
+
+        let restore = target.clone();
+        let original = text.clone();
+        gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(1000), move || {
+            restore.set_label(original.as_str());
+        });
+    });
+    label.add_controller(click);
 }
 
 fn revealer_transition_for(config: &Config) -> gtk::RevealerTransitionType {

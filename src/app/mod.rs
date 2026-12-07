@@ -10,7 +10,7 @@ pub mod daemon;
 use crate::config::Config;
 use crate::theme::Theme;
 use crate::dbus::{NetworkManager, BluetoothManager};
-use crate::dbus::network_manager::{AccessPoint, SecurityType, SavedNetwork, NetworkDetails, VpnProfile, WiredProfile};
+use crate::dbus::network_manager::{AccessPoint, SecurityType, SavedNetwork, SavedNetworkDetails, NetworkDetails, VpnProfile, WiredProfile};
 use crate::dbus::bluez::{BluetoothDevice, BluetoothDeviceDetails};
 use crate::ui::{OrbitWindow, DeviceAction};
 use daemon::{DaemonServer, DaemonCommand};
@@ -19,6 +19,7 @@ pub enum AppEvent {
     WifiScanResult(Vec<AccessPoint>),
     SavedNetworksResult(Vec<SavedNetwork>),
     NetworkDetailsResult(NetworkDetails),
+    SavedNetworkDetailsResult(SavedNetworkDetails),
     WifiScanFinished,
     BtScanFinished,
     BtScanResult(Vec<BluetoothDevice>),
@@ -287,6 +288,9 @@ fn setup_events_receiver(
                 }
                 AppEvent::NetworkDetailsResult(details) => {
                     win.show_network_details(&details);
+                }
+                AppEvent::SavedNetworkDetailsResult(details) => {
+                    win.show_saved_network_details(&details);
                 }
                 AppEvent::WifiScanFinished => {
                     win.network_list().set_scanning(false);
@@ -1134,6 +1138,29 @@ fn setup_ui_callbacks(
                 match rt.block_on(async { nm_inst.get_network_details(&ssid).await }) {
                     Ok(details) => {
                         let _ = tx.send_blocking(AppEvent::NetworkDetailsResult(details));
+                    }
+                    Err(e) => {
+                        let _ = tx.send_blocking(AppEvent::Error(format!("Failed to get network details: {}", e)));
+                    }
+                }
+            }
+        });
+    });
+
+    // Details for a saved network (encryption, password, hidden, auto-connect).
+    let nm_saved_details = nm.clone();
+    let rt_saved_details = rt.clone();
+    let tx_saved_details = tx.clone();
+    win.saved_networks_list().set_on_details(move |network: SavedNetwork| {
+        let nm = nm_saved_details.clone();
+        let rt = rt_saved_details.clone();
+        let tx = tx_saved_details.clone();
+        std::thread::spawn(move || {
+            let nm_inst = { let guard = nm.lock().unwrap(); let inst = (*guard).clone(); inst };
+            if let Some(nm_inst) = nm_inst {
+                match rt.block_on(async { nm_inst.get_saved_network_details(&network.path).await }) {
+                    Ok(details) => {
+                        let _ = tx.send_blocking(AppEvent::SavedNetworkDetailsResult(details));
                     }
                     Err(e) => {
                         let _ = tx.send_blocking(AppEvent::Error(format!("Failed to get network details: {}", e)));

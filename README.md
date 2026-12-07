@@ -19,6 +19,7 @@ A native network manager for Wayland using Rust, GTK4, and layer-shell with a hi
   - Disconnect from active networks.
   - **Integrated Saved Networks**: Manage autoconnect and forget profiles via a sleek footer overlay.
   - Detailed network information (IPv4/IPv6, Gateway, DNS, MAC, Speed).
+  - **Saved Network Details**: Click a saved network to see its encryption, password, hidden and auto-connect status, and last connected time. The SSID and password (and the SSID of the connected network) are click-to-copy.
 - **Ethernet Management**
   - List wired connections with device details.
   - Connect, disconnect, and toggle autoconnect from a seamless overlay.

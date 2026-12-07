@@ -780,6 +780,17 @@ window switch.orbit-toggle-switch:checked:not(:backdrop) slider {{
 .orbit-refresh-icon.spinning {{
     animation: orbit-spin 0.9s linear infinite;
 }}
+
+/* Compact icon-only buttons (details etc.) */
+.orbit-button.orbit-icon-button,
+.orbit-button.orbit-icon-button:hover {{
+    padding: 8px 10px;
+}}
+
+/* Click-to-copy text in the details overlay */
+.orbit-copyable:hover {{
+    color: {accent};
+}}
 "#,
             panel_bg = panel_bg,
             section_bg = section_bg,

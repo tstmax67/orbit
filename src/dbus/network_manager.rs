@@ -19,6 +19,19 @@ pub struct SavedNetwork {
     pub is_active: bool,
 }
 
+/// Stored (profile-level) information about a saved WiFi network.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct SavedNetworkDetails {
+    pub ssid: String,
+    pub path: String,
+    pub security: String,
+    pub autoconnect: bool,
+    pub hidden: bool,
+    pub last_connected: String,
+    /// Stored password (PSK / WEP key) when NetworkManager will hand it out.
+    pub password: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct NetworkDetails {
     pub ssid: String,
@@ -683,6 +696,75 @@ impl NetworkManager {
         }
         saved_networks.sort_by(|a, b| b.is_active.cmp(&a.is_active).then_with(|| a.ssid.cmp(&b.ssid)));
         Ok(saved_networks)
+    }
+
+    pub async fn get_saved_network_details(&self, path: &str) -> zbus::Result<SavedNetworkDetails> {
+        let path_obj: zbus::zvariant::ObjectPath = path.try_into()
+            .map_err(|e: zbus::zvariant::Error| zbus::Error::Variant(e))?;
+        let settings = self.get_connection_settings_from_path(&path_obj).await?;
+
+        let mut details = SavedNetworkDetails {
+            path: path.to_string(),
+            security: "Open".to_string(),
+            autoconnect: true,
+            last_connected: "Never".to_string(),
+            ..Default::default()
+        };
+
+        if let Some(conn) = settings.get("connection") {
+            details.ssid = conn.get("id")
+                .and_then(|v| <&str>::try_from(&**v).ok())
+                .unwrap_or_default()
+                .to_string();
+            details.autoconnect = conn.get("autoconnect")
+                .and_then(|v| bool::try_from(&**v).ok())
+                .unwrap_or(true);
+            if let Some(ts) = conn.get("timestamp").and_then(|v| u64::try_from(&**v).ok()) {
+                details.last_connected = format_last_used(ts);
+            }
+        }
+
+        if let Some(wireless) = settings.get("802-11-wireless") {
+            details.hidden = wireless.get("hidden")
+                .and_then(|v| bool::try_from(&**v).ok())
+                .unwrap_or(false);
+        }
+
+        let key_mgmt = settings.get("802-11-wireless-security")
+            .and_then(|sec| sec.get("key-mgmt"))
+            .and_then(|v| <&str>::try_from(&**v).ok())
+            .unwrap_or("");
+        details.security = security_label(key_mgmt).to_string();
+
+        if matches!(key_mgmt, "wpa-psk" | "sae" | "none") {
+            details.password = self.read_saved_wifi_password(&path_obj, key_mgmt).await;
+        }
+
+        Ok(details)
+    }
+
+    async fn read_saved_wifi_password(&self, path_obj: &zbus::zvariant::ObjectPath<'_>, key_mgmt: &str) -> Option<String> {
+        let secrets: HashMap<String, HashMap<String, zbus::zvariant::OwnedValue>> = self.conn
+            .call_method(
+                Some("org.freedesktop.NetworkManager"),
+                path_obj,
+                Some("org.freedesktop.NetworkManager.Settings.Connection"),
+                "GetSecrets",
+                &"802-11-wireless-security",
+            )
+            .await
+            .ok()?
+            .body()
+            .deserialize()
+            .ok()?;
+
+        let field = if key_mgmt == "none" { "wep-key0" } else { "psk" };
+        secrets
+            .get("802-11-wireless-security")?
+            .get(field)
+            .and_then(|v| <&str>::try_from(&**v).ok())
+            .filter(|p| !p.is_empty())
+            .map(|p| p.to_string())
     }
 
     async fn get_connection_settings_raw(&self, path: &zbus::zvariant::OwnedObjectPath) -> zbus::Result<HashMap<String, HashMap<String, zbus::zvariant::OwnedValue>>> {
@@ -1618,5 +1700,33 @@ impl NetworkManager {
             }
         }
         Ok(details)
+    }
+}
+
+fn security_label(key_mgmt: &str) -> &'static str {
+    match key_mgmt {
+        "" => "Open",
+        "none" => "WEP",
+        "wpa-psk" => "WPA/WPA2 Personal",
+        "sae" => "WPA3 Personal",
+        "wpa-eap" | "wpa-eap-suite-b-192" => "Enterprise",
+        _ => "Secured",
+    }
+}
+
+fn format_last_used(timestamp: u64) -> String {
+    if timestamp == 0 {
+        return "Never".to_string();
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let diff = now.saturating_sub(timestamp);
+    match diff {
+        0..=59 => "Just now".to_string(),
+        60..=3599 => format!("{} min ago", diff / 60),
+        3600..=86399 => format!("{} h ago", diff / 3600),
+        _ => format!("{} days ago", diff / 86400),
     }
 }
