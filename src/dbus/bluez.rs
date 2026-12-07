@@ -3,7 +3,7 @@ use zbus::zvariant::ObjectPath;
 use async_channel::Sender;
 use crate::app::AppEvent;
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BluetoothDevice {
     pub path: String,
     pub name: String,

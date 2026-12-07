@@ -259,6 +259,11 @@ impl NetworkList {
     }
 
     pub fn set_networks(&self, networks: Vec<AccessPoint>) {
+        // Periodic refreshes usually return the same list: skip the rebuild.
+        let busy = self.connecting_ssid.borrow().is_some() || self.disconnecting_ssid.borrow().is_some();
+        if !busy && !networks.is_empty() && *self.networks.borrow() == networks {
+            return;
+        }
         *self.networks.borrow_mut() = networks.clone();
         *self.connecting_ssid.borrow_mut() = None;
         *self.disconnecting_ssid.borrow_mut() = None;

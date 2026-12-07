@@ -29,6 +29,15 @@ pub struct Config {
     
     #[serde(default = "default_margin")]
     pub margin_left: i32,
+
+    /// Disable shadows, gradients and all transitions/animations (except the
+    /// scan spinner). Recommended for low-end hardware.
+    #[serde(default)]
+    pub reduce_effects: bool,
+
+    /// Seconds between background list refreshes while the window is visible.
+    #[serde(default = "default_refresh_interval")]
+    pub refresh_interval_secs: u32,
 }
 
 fn default_position() -> String { "center".to_string() }
@@ -36,6 +45,7 @@ fn default_window_transition() -> String { "slidedown".to_string() }
 fn default_stack_transition() -> String { "slidehorizontal".to_string() }
 fn default_transition_duration() -> u32 { 200 }
 fn default_margin() -> i32 { 10 }
+fn default_refresh_interval() -> u32 { 5 }
 
 impl Default for Config {
     fn default() -> Self {
@@ -49,6 +59,8 @@ impl Default for Config {
             margin_right: default_margin(),
             margin_bottom: default_margin(),
             margin_left: default_margin(),
+            reduce_effects: false,
+            refresh_interval_secs: default_refresh_interval(),
         }
     }
 }

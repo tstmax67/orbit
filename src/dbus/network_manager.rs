@@ -1,7 +1,7 @@
 use zbus::Connection;
 use std::collections::HashMap;
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AccessPoint {
     pub ssid: String,
     pub signal_strength: u8,
@@ -11,7 +11,7 @@ pub struct AccessPoint {
     pub path: String,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SavedNetwork {
     pub ssid: String,
     pub path: String,

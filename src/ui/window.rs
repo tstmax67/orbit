@@ -171,7 +171,7 @@ impl OrbitWindow {
         let stack = gtk::Stack::builder()
             .vexpand(true)
             .hexpand(true)
-            .transition_type(parse_stack_transition(&config.borrow().stack_transition))
+            .transition_type(stack_transition_for(&config.borrow()))
             .transition_duration(config.borrow().stack_transition_duration)
             .build();
         
@@ -611,7 +611,7 @@ impl OrbitWindow {
         });
         
         let root_revealer = gtk::Revealer::builder()
-            .transition_type(parse_revealer_transition(&config.borrow().window_transition))
+            .transition_type(revealer_transition_for(&config.borrow()))
             .transition_duration(config.borrow().window_transition_duration)
             .child(&overlay)
             .valign(gtk::Align::Start)
@@ -770,13 +770,39 @@ impl OrbitWindow {
         });
         window.add_controller(key_controller);
         
+        win.apply_effects_mode();
         win.apply_position();
         win.apply_theme();
         win
     }
     
+    /// Overlay revealers slide in normally, or snap in when effects are reduced.
+    fn apply_effects_mode(&self) {
+        let reduce = self.config.borrow().reduce_effects;
+        let transition = if reduce {
+            gtk::RevealerTransitionType::None
+        } else {
+            gtk::RevealerTransitionType::SlideUp
+        };
+        for revealer in [
+            &self.details_revealer,
+            &self.password_revealer,
+            &self.hidden_revealer,
+            &self.saved_revealer,
+            &self.error_revealer,
+            &self.bt_agent_revealer,
+            &self.wired_revealer,
+        ] {
+            revealer.set_transition_type(transition);
+        }
+    }
+
+    pub fn refresh_interval_secs(&self) -> u32 {
+        self.config.borrow().refresh_interval_secs.max(2)
+    }
+
     pub fn apply_theme(&self) {
-        let css = self.theme.borrow().generate_css();
+        let css = self.theme.borrow().generate_css_with(self.config.borrow().reduce_effects);
         self.css_provider.load_from_data(&css);
 
         let user_css_path = Theme::style_css_path();
@@ -928,13 +954,15 @@ impl OrbitWindow {
         
         println!("Reloaded config: window_transition = '{}'", config.window_transition);
         
-        self.root_revealer.set_transition_type(parse_revealer_transition(&config.window_transition));
+        self.root_revealer.set_transition_type(revealer_transition_for(&config));
         self.root_revealer.set_transition_duration(config.window_transition_duration);
         
-        self.stack.set_transition_type(parse_stack_transition(&config.stack_transition));
+        self.stack.set_transition_type(stack_transition_for(&config));
         self.stack.set_transition_duration(config.stack_transition_duration);
         
         drop(config);
+        self.apply_effects_mode();
+        self.apply_theme();
         self.apply_position();
     }
     
@@ -1485,6 +1513,22 @@ impl OrbitWindow {
     pub fn set_tab(&self, tab_name: &str) {
         self.header.set_tab(tab_name);
         self.stack.set_visible_child_name(tab_name);
+    }
+}
+
+fn revealer_transition_for(config: &Config) -> gtk::RevealerTransitionType {
+    if config.reduce_effects {
+        gtk::RevealerTransitionType::None
+    } else {
+        parse_revealer_transition(&config.window_transition)
+    }
+}
+
+fn stack_transition_for(config: &Config) -> gtk::StackTransitionType {
+    if config.reduce_effects {
+        gtk::StackTransitionType::None
+    } else {
+        parse_stack_transition(&config.stack_transition)
     }
 }
 

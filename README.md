@@ -146,6 +146,10 @@ window_transition_duration = 200
 # Tab switching transitions: slidehorizontal, slidevertical, slidedown, slideup, slideleft, slideright, crossfade, none
 stack_transition = "slidehorizontal"
 stack_transition_duration = 200
+
+## Reduce animations
+reduce_effects = true          # no shadows, gradients or transitions
+refresh_interval_secs = 10     # background refresh every 10s instead of 5s
 ```
 
 ### Theme File (`~/.config/orbit/theme.toml`)

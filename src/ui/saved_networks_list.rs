@@ -74,6 +74,10 @@ impl SavedNetworksList {
     }
     
     pub fn set_networks(&self, networks: Vec<SavedNetwork>) {
+        // Periodic refreshes usually return the same list: skip the rebuild.
+        if !networks.is_empty() && *self.networks.borrow() == networks {
+            return;
+        }
         log::info!("SavedNetworksList: Rendering {} networks", networks.len());
         *self.networks.borrow_mut() = networks.clone();
         

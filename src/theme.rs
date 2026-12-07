@@ -143,6 +143,82 @@ impl Theme {
         format!("rgba({}, {}, {}, {})", r, g, b, alpha)
     }
     
+    /// Base CSS plus, when `reduce_effects` is set, an override block that
+    /// removes shadows, gradients and transitions to keep redraws cheap.
+    pub fn generate_css_with(&self, reduce_effects: bool) -> String {
+        let mut css = self.generate_css();
+        if reduce_effects {
+            css.push_str(&self.reduced_effects_css());
+        }
+        css
+    }
+
+    fn reduced_effects_css(&self) -> String {
+        let separator = self.hex_to_rgba(&self.accent_primary, 0.3);
+        format!(r#"
+/* ========================================
+   REDUCED EFFECTS (low-end devices)
+   ======================================== */
+.orbit-panel,
+.orbit-header,
+.orbit-network-row,
+.orbit-network-row:hover,
+.orbit-device-row,
+.orbit-device-row:hover,
+.orbit-saved-network-row,
+.orbit-saved-network-row:hover {{
+    background-image: none;
+}}
+
+.orbit-network-row.connected,
+.orbit-network-row.connected:hover,
+.orbit-device-row.connected,
+.orbit-device-row.connected:hover,
+.orbit-saved-network-row.active,
+.orbit-saved-network-row.active:hover {{
+    background-image: none;
+    background-color: {separator};
+}}
+
+.orbit-tab,
+.orbit-tab:hover,
+.orbit-tab.active,
+.orbit-button,
+.orbit-button:hover,
+.orbit-button.primary,
+.orbit-button.primary:hover,
+.orbit-button.destructive,
+.orbit-button.destructive:hover,
+.orbit-network-row,
+.orbit-network-row:hover,
+.orbit-network-row.focused,
+.orbit-network-row.connected,
+.orbit-network-row.connected:hover,
+.orbit-device-row,
+.orbit-device-row:hover,
+.orbit-device-row.focused,
+.orbit-device-row.connected,
+.orbit-device-row.connected:hover,
+.orbit-saved-network-row,
+.orbit-saved-network-row:hover,
+.orbit-saved-network-row.focused,
+.orbit-saved-network-row.active,
+.orbit-saved-network-row.active:hover,
+.orbit-details-overlay,
+.orbit-password-overlay,
+.orbit-error-overlay,
+.orbit-wired-overlay,
+.orbit-dns-header,
+.orbit-dns-header:hover,
+.orbit-dns-expand-icon,
+.orbit-wired-button,
+.orbit-wired-button:hover {{
+    transition: none;
+    box-shadow: none;
+}}
+"#, separator = separator)
+    }
+
     pub fn generate_css(&self) -> String {
         let accent = &self.accent_primary;
         let accent_fg = &self.accent_primary_foreground;

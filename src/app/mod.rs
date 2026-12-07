@@ -100,7 +100,16 @@ impl OrbitApp {
             let config = config.clone();
             let win_theme = win_theme.clone();
             
-            let rt = Arc::new(tokio::runtime::Runtime::new().expect("Failed to create Tokio runtime"));
+            // D-Bus calls are tiny and mostly idle; two workers are plenty and keep
+            // memory/thread overhead low on weak machines.
+            let rt = Arc::new(
+                tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .thread_name("orbit-rt")
+                    .enable_all()
+                    .build()
+                    .expect("Failed to create Tokio runtime"),
+            );
             let win = OrbitWindow::new(app, config, win_theme.clone());
             
             let nm: Arc<Mutex<Option<NetworkManager>>> = Arc::new(Mutex::new(None));
@@ -1443,7 +1452,8 @@ fn setup_periodic_refresh(
     current_tab: Rc<RefCell<String>>,
 ) {
     let stack = _win.stack().clone();
-    glib::timeout_add_local(std::time::Duration::from_secs(5), move || {
+    let interval = std::time::Duration::from_secs(_win.refresh_interval_secs() as u64);
+    glib::timeout_add_local(interval, move || {
         if !*is_visible.borrow() {
             return glib::ControlFlow::Continue;
         }

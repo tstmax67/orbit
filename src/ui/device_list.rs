@@ -137,6 +137,13 @@ impl DeviceList {
     }
     
     pub fn set_devices(&self, devices: Vec<BluetoothDevice>) {
+        // Skip the rebuild when nothing changed and no row action is pending.
+        if !devices.is_empty()
+            && self.action_path.borrow().is_none()
+            && *self.devices.borrow() == devices
+        {
+            return;
+        }
         *self.devices.borrow_mut() = devices.clone();
         *self.action_path.borrow_mut() = None;
         *self.action_type.borrow_mut() = None;

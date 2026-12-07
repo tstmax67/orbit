@@ -24,3 +24,9 @@ window_transition_duration = 200
 # Tab switching: slidehorizontal, slidevertical, slidedown, slideup, slideleft, slideright, crossfade, none
 stack_transition = "slidehorizontal"
 stack_transition_duration = 200
+
+# Strip shadows, gradients and transitions (the scan spinner still animates).
+reduce_effects = false
+# Seconds between background refreshes while the window is open (minimum 2).
+# Raise this (e.g. 10) on slow machines to cut D-Bus and redraw work.
+refresh_interval_secs = 5
