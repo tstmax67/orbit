@@ -791,6 +791,18 @@ window switch.orbit-toggle-switch:checked:not(:backdrop) slider {{
 .orbit-copyable:hover {{
     color: {accent};
 }}
+
+.orbit-error-text-small {{
+    color: {destructive};
+    font-size: 11px;
+}}
+
+/* QR code (always dark on light so scanners can read it) */
+.orbit-qr-frame {{
+    background-color: #ffffff;
+    border-radius: 10px;
+    padding: 8px;
+}}
 "#,
             panel_bg = panel_bg,
             section_bg = section_bg,

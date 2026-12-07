@@ -12,7 +12,7 @@ use crate::theme::Theme;
 use crate::dbus::{NetworkManager, BluetoothManager};
 use crate::dbus::network_manager::{AccessPoint, SecurityType, SavedNetwork, SavedNetworkDetails, NetworkDetails, VpnProfile, WiredProfile};
 use crate::dbus::bluez::{BluetoothDevice, BluetoothDeviceDetails};
-use crate::ui::{OrbitWindow, DeviceAction};
+use crate::ui::{OrbitWindow, DeviceAction, QrRequest};
 use daemon::{DaemonServer, DaemonCommand};
 
 pub enum AppEvent {
@@ -20,6 +20,7 @@ pub enum AppEvent {
     SavedNetworksResult(Vec<SavedNetwork>),
     NetworkDetailsResult(NetworkDetails),
     SavedNetworkDetailsResult(SavedNetworkDetails),
+    QrResult(Result<String, String>),
     WifiScanFinished,
     BtScanFinished,
     BtScanResult(Vec<BluetoothDevice>),
@@ -291,6 +292,9 @@ fn setup_events_receiver(
                 }
                 AppEvent::SavedNetworkDetailsResult(details) => {
                     win.show_saved_network_details(&details);
+                }
+                AppEvent::QrResult(result) => {
+                    win.show_qr_result(result);
                 }
                 AppEvent::WifiScanFinished => {
                     win.network_list().set_scanning(false);
@@ -1167,6 +1171,31 @@ fn setup_ui_callbacks(
                     }
                 }
             }
+        });
+    });
+
+    // QR code for a saved WiFi profile (reads the stored password on demand).
+    let nm_qr = nm.clone();
+    let rt_qr = rt.clone();
+    let tx_qr = tx.clone();
+    win.set_on_qr_request(move |request: QrRequest| {
+        let nm = nm_qr.clone();
+        let rt = rt_qr.clone();
+        let tx = tx_qr.clone();
+        std::thread::spawn(move || {
+            let nm_inst = { let guard = nm.lock().unwrap(); let inst = (*guard).clone(); inst };
+            let result = match nm_inst {
+                Some(nm_inst) => match request {
+                    QrRequest::WifiSsid(ssid) => {
+                        rt.block_on(async { nm_inst.get_wifi_qr_payload(&ssid).await })
+                    }
+                    QrRequest::WifiPath(path) => {
+                        rt.block_on(async { nm_inst.get_wifi_qr_payload_for_path(&path).await })
+                    }
+                },
+                None => Err("NetworkManager isn't ready yet".to_string()),
+            };
+            let _ = tx.send_blocking(AppEvent::QrResult(result));
         });
     });
 

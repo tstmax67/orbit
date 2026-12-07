@@ -767,6 +767,83 @@ impl NetworkManager {
             .map(|p| p.to_string())
     }
 
+    /// Builds the `WIFI:` QR payload for the saved profile matching `ssid`.
+    pub async fn get_wifi_qr_payload(&self, ssid: &str) -> Result<String, String> {
+        match self.find_connection_by_ssid(ssid).await {
+            Some(path) => self.get_wifi_qr_payload_for_path(&path).await,
+            None => Err(format!("No saved profile found for {}", ssid)),
+        }
+    }
+
+    /// Builds the `WIFI:` QR payload for the saved profile at `path`.
+    /// The password is only read from NetworkManager here, on demand.
+    pub async fn get_wifi_qr_payload_for_path(&self, path: &str) -> Result<String, String> {
+        let path_obj: zbus::zvariant::ObjectPath = path.try_into()
+            .map_err(|e: zbus::zvariant::Error| e.to_string())?;
+        let settings = self.get_connection_settings_from_path(&path_obj).await
+            .map_err(|e| e.to_string())?;
+
+        let ssid = settings.get("802-11-wireless")
+            .and_then(|w| w.get("ssid"))
+            .map(|v| match &**v {
+                zbus::zvariant::Value::Array(a) => a.iter()
+                    .filter_map(|iv| u8::try_from(iv).ok())
+                    .collect::<Vec<u8>>(),
+                _ => Vec::new(),
+            })
+            .map(|bytes| String::from_utf8_lossy(&bytes).to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                settings.get("connection")
+                    .and_then(|c| c.get("id"))
+                    .and_then(|v| <&str>::try_from(&**v).ok())
+                    .map(|s| s.to_string())
+            })
+            .ok_or_else(|| "Network name not found".to_string())?;
+
+        let hidden = settings.get("802-11-wireless")
+            .and_then(|w| w.get("hidden"))
+            .and_then(|v| bool::try_from(&**v).ok())
+            .unwrap_or(false);
+
+        let security = settings.get("802-11-wireless-security");
+        let key_mgmt = security
+            .and_then(|sec| sec.get("key-mgmt"))
+            .and_then(|v| <&str>::try_from(&**v).ok())
+            .unwrap_or("");
+
+        match key_mgmt {
+            "" => Ok(build_wifi_qr_payload(&ssid, "nopass", None, hidden)),
+            "wpa-psk" | "sae" | "none" => {
+                let secrets: HashMap<String, HashMap<String, zbus::zvariant::OwnedValue>> = self.conn
+                    .call_method(
+                        Some("org.freedesktop.NetworkManager"),
+                        &path_obj,
+                        Some("org.freedesktop.NetworkManager.Settings.Connection"),
+                        "GetSecrets",
+                        &"802-11-wireless-security",
+                    )
+                    .await
+                    .map_err(|e| format!("Could not read the saved password: {}", e))?
+                    .body()
+                    .deserialize()
+                    .map_err(|e| format!("Could not read the saved password: {}", e))?;
+
+                let sec = secrets.get("802-11-wireless-security");
+                let (token, field) = if key_mgmt == "none" { ("WEP", "wep-key0") } else { ("WPA", "psk") };
+                let password = sec
+                    .and_then(|m| m.get(field))
+                    .and_then(|v| <&str>::try_from(&**v).ok())
+                    .filter(|p| !p.is_empty())
+                    .ok_or_else(|| "The password isn't stored in NetworkManager for this network".to_string())?;
+
+                Ok(build_wifi_qr_payload(&ssid, token, Some(password), hidden))
+            }
+            "wpa-eap" | "wpa-eap-suite-b-192" => Err("QR codes aren't supported for enterprise (802.1X) networks".to_string()),
+            _ => Err("QR codes aren't supported for this security type".to_string()),
+        }
+    }
+
     async fn get_connection_settings_raw(&self, path: &zbus::zvariant::OwnedObjectPath) -> zbus::Result<HashMap<String, HashMap<String, zbus::zvariant::OwnedValue>>> {
         self.conn
             .call_method(
@@ -1728,5 +1805,49 @@ fn format_last_used(timestamp: u64) -> String {
         60..=3599 => format!("{} min ago", diff / 60),
         3600..=86399 => format!("{} h ago", diff / 3600),
         _ => format!("{} days ago", diff / 86400),
+    }
+}
+
+fn escape_wifi_field(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for c in value.chars() {
+        if matches!(c, '\\' | ';' | ',' | ':' | '"') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Standard Wi-Fi sharing payload understood by Android and iOS cameras.
+/// `security` is one of `WPA`, `WEP` or `nopass`.
+pub fn build_wifi_qr_payload(ssid: &str, security: &str, password: Option<&str>, hidden: bool) -> String {
+    let mut payload = format!("WIFI:T:{};S:{};", security, escape_wifi_field(ssid));
+    if security != "nopass" {
+        if let Some(p) = password {
+            payload.push_str(&format!("P:{};", escape_wifi_field(p)));
+        }
+    }
+    if hidden {
+        payload.push_str("H:true;");
+    }
+    payload.push(';');
+    payload
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wifi_payload_escapes_special_characters() {
+        let p = build_wifi_qr_payload("My;Net", "WPA", Some("pa:ss\\word"), false);
+        assert_eq!(p, "WIFI:T:WPA;S:My\\;Net;P:pa\\:ss\\\\word;;");
+    }
+
+    #[test]
+    fn open_network_has_no_password_and_hidden_flag() {
+        let p = build_wifi_qr_payload("Cafe", "nopass", Some("ignored"), true);
+        assert_eq!(p, "WIFI:T:nopass;S:Cafe;H:true;;");
     }
 }

@@ -11,7 +11,17 @@ use super::network_list::NetworkList;
 use super::device_list::DeviceList;
 use super::saved_networks_list::SavedNetworksList;
 use super::vpn_list::VpnList;
+use super::qr::{build_qr_widget, QrRequest};
 use crate::dbus::network_manager::{NetworkDetails, SavedNetworkDetails, WiredProfile};
+
+/// Where the QR code shown in a details overlay comes from.
+#[derive(Clone)]
+enum QrSource {
+    /// Payload is already known (Bluetooth address).
+    Static(String),
+    /// Payload must be fetched from NetworkManager (WiFi, includes password).
+    Request(QrRequest),
+}
 
 pub struct OrbitWindow {
     window: ApplicationWindow,
@@ -27,6 +37,12 @@ pub struct OrbitWindow {
     details_box: gtk::Box,
     details_content: gtk::Box,
     details_scroll: gtk::ScrolledWindow,
+    qr_callback: Rc<RefCell<Option<Rc<dyn Fn(QrRequest)>>>>,
+    qr_pending: Rc<RefCell<Option<(gtk::Button, String, &'static str)>>>,
+    qr_revealer: gtk::Revealer,
+    qr_title: gtk::Label,
+    qr_hint: gtk::Label,
+    qr_slot: gtk::Box,
     password_revealer: gtk::Revealer,
     password_box: gtk::Box,
     password_entry: gtk::PasswordEntry,
@@ -81,6 +97,12 @@ impl Clone for OrbitWindow {
             details_box: self.details_box.clone(),
             details_content: self.details_content.clone(),
             details_scroll: self.details_scroll.clone(),
+            qr_callback: self.qr_callback.clone(),
+            qr_pending: self.qr_pending.clone(),
+            qr_revealer: self.qr_revealer.clone(),
+            qr_title: self.qr_title.clone(),
+            qr_hint: self.qr_hint.clone(),
+            qr_slot: self.qr_slot.clone(),
             password_revealer: self.password_revealer.clone(),
             password_box: self.password_box.clone(),
             password_entry: self.password_entry.clone(),
@@ -502,6 +524,78 @@ impl OrbitWindow {
         // Added after the saved overlay so details open on top of it.
         overlay.add_overlay(&details_revealer);
 
+        // QR code popup, centered above the details and saved overlays.
+        let qr_box = gtk::Box::builder()
+            .orientation(Orientation::Vertical)
+            .spacing(10)
+            .css_classes(["orbit-details-overlay", "orbit-qr-overlay"])
+            .margin_start(16)
+            .margin_end(16)
+            .margin_top(16)
+            .margin_bottom(16)
+            .build();
+
+        let qr_header_row = gtk::Box::builder()
+            .orientation(Orientation::Horizontal)
+            .spacing(12)
+            .build();
+
+        let qr_title = gtk::Label::builder()
+            .label("")
+            .css_classes(["orbit-detail-label"])
+            .halign(gtk::Align::Start)
+            .hexpand(true)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .build();
+
+        let qr_close_btn = gtk::Button::builder()
+            .icon_name("window-close-symbolic")
+            .css_classes(["orbit-button", "flat"])
+            .build();
+
+        qr_header_row.append(&qr_title);
+        qr_header_row.append(&qr_close_btn);
+
+        let qr_slot = gtk::Box::builder()
+            .orientation(Orientation::Vertical)
+            .halign(gtk::Align::Center)
+            .build();
+
+        let qr_hint = gtk::Label::builder()
+            .label("")
+            .css_classes(["orbit-status"])
+            .halign(gtk::Align::Center)
+            .wrap(true)
+            .build();
+
+        qr_box.append(&qr_header_row);
+        qr_box.append(&qr_slot);
+        qr_box.append(&qr_hint);
+
+        let qr_revealer = gtk::Revealer::builder()
+            .child(&qr_box)
+            .reveal_child(false)
+            .transition_type(gtk::RevealerTransitionType::Crossfade)
+            .transition_duration(150)
+            .valign(gtk::Align::Center)
+            .can_target(true)
+            .build();
+
+        // A hidden crossfade revealer keeps its size, so without this it would
+        // sit invisibly over the window and swallow clicks meant for the buttons
+        // underneath. Only let it take input while it is revealed.
+        qr_revealer
+            .bind_property("reveal-child", &qr_revealer, "can-target")
+            .sync_create()
+            .build();
+
+        let qr_revealer_close = qr_revealer.clone();
+        qr_close_btn.connect_clicked(move |_| {
+            qr_revealer_close.set_reveal_child(false);
+        });
+
+        overlay.add_overlay(&qr_revealer);
+
         // Bluetooth Agent Overlay
         let bt_agent_box = gtk::Box::builder()
             .orientation(Orientation::Vertical)
@@ -673,6 +767,9 @@ impl OrbitWindow {
             bt_rev_cancel.set_reveal_child(false);
         });
 
+        let qr_callback: Rc<RefCell<Option<Rc<dyn Fn(QrRequest)>>>> = Rc::new(RefCell::new(None));
+        let qr_pending: Rc<RefCell<Option<(gtk::Button, String, &'static str)>>> = Rc::new(RefCell::new(None));
+
         let win = Self {
             window: window.clone(),
             root_revealer,
@@ -687,6 +784,12 @@ impl OrbitWindow {
             details_box,
             details_content,
             details_scroll,
+            qr_callback,
+            qr_pending,
+            qr_revealer,
+            qr_title,
+            qr_hint,
+            qr_slot,
             password_revealer,
             password_box,
             password_entry,
@@ -729,6 +832,10 @@ impl OrbitWindow {
         let win_clone = win.clone();
         key_controller.connect_key_pressed(move |_, key, _, _| {
             if key == gtk4::gdk::Key::Escape {
+                if win_clone.qr_revealer.reveals_child() {
+                    win_clone.qr_revealer.set_reveal_child(false);
+                    return gtk4::glib::Propagation::Stop;
+                }
                 if win_clone.details_revealer.reveals_child() {
                     win_clone.close_details();
                     return gtk4::glib::Propagation::Stop;
@@ -790,12 +897,11 @@ impl OrbitWindow {
     
     /// Overlay revealers slide in normally, or snap in when effects are reduced.
     fn apply_effects_mode(&self) {
+        // A zero duration makes the slide instant but still lets a hidden
+        // overlay collapse to nothing. (The "none" transition would leave it
+        // full-size and click-blocking.)
         let reduce = self.config.borrow().reduce_effects;
-        let transition = if reduce {
-            gtk::RevealerTransitionType::None
-        } else {
-            gtk::RevealerTransitionType::SlideUp
-        };
+        let duration = if reduce { 0 } else { 250 };
         for revealer in [
             &self.details_revealer,
             &self.password_revealer,
@@ -805,8 +911,10 @@ impl OrbitWindow {
             &self.bt_agent_revealer,
             &self.wired_revealer,
         ] {
-            revealer.set_transition_type(transition);
+            revealer.set_transition_type(gtk::RevealerTransitionType::SlideUp);
+            revealer.set_transition_duration(duration);
         }
+        self.qr_revealer.set_transition_duration(if reduce { 0 } else { 150 });
     }
 
     pub fn refresh_interval_secs(&self) -> u32 {
@@ -816,6 +924,8 @@ impl OrbitWindow {
     /// Closes the details overlay. A saved networks list underneath stays open.
     pub fn close_details(&self) {
         self.details_revealer.set_reveal_child(false);
+        self.qr_revealer.set_reveal_child(false);
+        *self.qr_pending.borrow_mut() = None;
     }
 
     pub fn apply_theme(&self) {
@@ -1115,6 +1225,12 @@ impl OrbitWindow {
             self.details_content.append(&row);
         }
         
+        self.append_qr_section(
+            QrSource::Request(QrRequest::WifiSsid(details.ssid.clone())),
+            details.ssid.clone(),
+            "Scan to join this network",
+        );
+
         self.password_revealer.set_reveal_child(false);
         self.saved_revealer.set_reveal_child(false);
         self.hidden_revealer.set_reveal_child(false);
@@ -1191,10 +1307,87 @@ impl OrbitWindow {
             self.details_content.append(&row);
         }
 
+        self.append_qr_section(
+            QrSource::Request(QrRequest::WifiPath(details.path.clone())),
+            details.ssid.clone(),
+            "Scan to join this network",
+        );
+
         self.password_revealer.set_reveal_child(false);
         self.hidden_revealer.set_reveal_child(false);
         self.error_revealer.set_reveal_child(false);
         self.details_revealer.set_reveal_child(true);
+    }
+
+    /// Adds a "Show QR Code" button to the details overlay. The code opens in
+    /// its own popup. Nothing is generated, and for WiFi no password is read,
+    /// until the person taps the button.
+    fn append_qr_section(&self, source: QrSource, title: String, hint: &'static str) {
+        // Drop any request still pending for a previously shown overlay.
+        *self.qr_pending.borrow_mut() = None;
+
+        let qr_btn = gtk::Button::builder()
+            .label("Show QR Code")
+            .css_classes(["orbit-button", "flat"])
+            .margin_top(8)
+            .build();
+
+        let pending = self.qr_pending.clone();
+        let callback = self.qr_callback.clone();
+        let win = self.clone();
+        qr_btn.connect_clicked(move |btn| match &source {
+            QrSource::Static(data) => win.show_qr_popup(&title, hint, Ok(data.clone())),
+            QrSource::Request(request) => {
+                if let Some(cb) = callback.borrow().as_ref() {
+                    btn.set_label("Loading…");
+                    btn.set_sensitive(false);
+                    *pending.borrow_mut() = Some((btn.clone(), title.clone(), hint));
+                    cb(request.clone());
+                }
+            }
+        });
+
+        self.details_content.append(&qr_btn);
+    }
+
+    /// Delivers the result of a QR request started from the details overlay.
+    pub fn show_qr_result(&self, result: Result<String, String>) {
+        let pending = self.qr_pending.borrow_mut().take();
+        if let Some((btn, title, hint)) = pending {
+            btn.set_label("Show QR Code");
+            btn.set_sensitive(true);
+            self.show_qr_popup(&title, hint, result);
+        }
+    }
+
+    /// Fills the QR popup (the code, or the reason there is none) and opens it.
+    fn show_qr_popup(&self, title: &str, hint: &str, result: Result<String, String>) {
+        while let Some(child) = self.qr_slot.first_child() {
+            self.qr_slot.remove(&child);
+        }
+        self.qr_title.set_label(title);
+
+        match result.and_then(|data| build_qr_widget(&data)) {
+            Ok(widget) => {
+                self.qr_slot.append(&widget);
+                self.qr_hint.set_label(hint);
+            }
+            Err(message) => {
+                let label = gtk::Label::builder()
+                    .label(message.as_str())
+                    .css_classes(["orbit-error-text-small"])
+                    .wrap(true)
+                    .build();
+                self.qr_slot.append(&label);
+                self.qr_hint.set_label("");
+            }
+        }
+
+        self.qr_revealer.set_reveal_child(true);
+    }
+
+    pub fn set_on_qr_request<F: Fn(QrRequest) + 'static>(&self, callback: F) {
+        *self.qr_callback.borrow_mut() = Some(Rc::new(callback));
     }
 
     pub fn show_device_details(&self, details: &crate::dbus::bluez::BluetoothDeviceDetails) {
@@ -1277,6 +1470,14 @@ impl OrbitWindow {
         });
         
         self.details_content.append(&trust_btn);
+
+        // Bluetooth has no standard pairing QR; this encodes the device address.
+        let qr_title = if details.name.is_empty() { details.address.clone() } else { details.name.clone() };
+        self.append_qr_section(
+            QrSource::Static(details.address.clone()),
+            qr_title,
+            "Encodes the device address",
+        );
 
         if details.is_paired {
             let forget_btn = gtk::Button::builder()
