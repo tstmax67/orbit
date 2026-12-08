@@ -121,6 +121,11 @@ impl OrbitApp {
             
             let current_tab = Rc::new(RefCell::new("wifi".to_string()));
 
+            // Show the scanning state right away; the init thread clears it
+            // once the first scan has finished.
+            win.network_list().set_scanning(true);
+            win.device_list().set_scanning(true);
+
             // Initialization thread
             {
                 let rt_init = rt.clone();
@@ -238,8 +243,50 @@ impl OrbitApp {
                         *bt_guard = Some(bt);
                     }
                     
-                    let mut nm_guard = nm_arc.lock().unwrap();
-                    *nm_guard = nm_inst;
+                    {
+                        let mut nm_guard = nm_arc.lock().unwrap();
+                        *nm_guard = nm_inst;
+                    }
+
+                    // Initial scan: fill in the lists right away and stop the scan
+                    // buttons' spinner when it is done.
+                    let nm_ready = { let guard = nm_arc.lock().unwrap(); let inst = (*guard).clone(); inst };
+                    let bt_ready = { let guard = bt_arc.lock().unwrap(); let inst = (*guard).clone(); inst };
+
+                    let rt_wifi_init = rt_init.clone();
+                    let tx_wifi_init = tx_init.clone();
+                    std::thread::spawn(move || {
+                        if let Some(nm_inst) = nm_ready {
+                            let wifi_on = rt_wifi_init.block_on(async { nm_inst.is_wifi_enabled().await }).unwrap_or(false);
+                            if wifi_on {
+                                let _ = rt_wifi_init.block_on(async { nm_inst.scan().await });
+                                std::thread::sleep(std::time::Duration::from_millis(1500));
+                                if let Ok(aps) = rt_wifi_init.block_on(async { nm_inst.get_access_points().await }) {
+                                    let _ = tx_wifi_init.send_blocking(AppEvent::WifiScanResult(aps));
+                                }
+                            }
+                        }
+                        let _ = tx_wifi_init.send_blocking(AppEvent::WifiScanFinished);
+                    });
+
+                    let rt_bt_init = rt_init.clone();
+                    let tx_bt_init = tx_init.clone();
+                    std::thread::spawn(move || {
+                        if let Some(bt_inst) = bt_ready {
+                            let powered = rt_bt_init.block_on(async { bt_inst.is_powered().await }).unwrap_or(false);
+                            // Only look for new devices when Bluetooth is already on and
+                            // the window is open: never power the radio up just for this.
+                            if powered && !is_daemon {
+                                let _ = rt_bt_init.block_on(async { bt_inst.start_discovery().await });
+                                std::thread::sleep(std::time::Duration::from_secs(5));
+                                let _ = rt_bt_init.block_on(async { bt_inst.stop_discovery().await });
+                            }
+                            if let Ok(devices) = rt_bt_init.block_on(async { bt_inst.get_devices().await }) {
+                                let _ = tx_bt_init.send_blocking(AppEvent::BtScanResult(devices));
+                            }
+                        }
+                        let _ = tx_bt_init.send_blocking(AppEvent::BtScanFinished);
+                    });
                 });
             }
             

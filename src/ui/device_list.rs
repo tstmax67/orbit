@@ -79,7 +79,7 @@ impl DeviceList {
     
     fn show_loading(&self) {
         let placeholder = gtk::Label::builder()
-            .label("Loading devices...")
+            .label("Scanning for devices...")
             .css_classes(["orbit-placeholder"])
             .build();
         self.list_box.append(&placeholder);

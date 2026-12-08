@@ -161,7 +161,7 @@ impl NetworkList {
     
     fn show_loading(&self) {
         let placeholder = gtk::Label::builder()
-            .label("Loading networks...")
+            .label("Scanning for networks...")
             .css_classes(["orbit-placeholder"])
             .build();
         self.list_box.append(&placeholder);
