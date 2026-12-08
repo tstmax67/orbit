@@ -413,7 +413,13 @@ impl VpnList {
             .build();
         info_box.append(&name);
         
-        let status_text = if profile.is_active { "Connected" } else { &profile.vpn_type };
+        let status_text = if profile.read_only {
+            "Active · managed by another app"
+        } else if profile.is_active {
+            "Connected"
+        } else {
+            &profile.vpn_type
+        };
         let status = gtk::Label::builder()
             .label(status_text)
             .css_classes(["orbit-status"])
@@ -429,6 +435,12 @@ impl VpnList {
             .valign(gtk::Align::Center)
             .tooltip_text("Toggle VPN Connection")
             .build();
+
+        // Tunnels created by other apps can only be controlled by those apps.
+        if profile.read_only {
+            toggle.set_sensitive(false);
+            toggle.set_tooltip_text(Some("Managed by the app that created this tunnel"));
+        }
         
         let path = profile.path.clone();
         let on_toggle = self.on_toggle.clone();

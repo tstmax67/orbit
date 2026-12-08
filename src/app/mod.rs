@@ -1400,8 +1400,9 @@ fn setup_ui_callbacks(
         let rt = rt_vpn_act.clone();
         let tx = tx_vpn_act.clone();
         std::thread::spawn(move || {
-            let nm_guard = nm.lock().unwrap();
-            if let Some(ref nm_inst) = *nm_guard {
+            // Don't hold the NetworkManager lock while a VPN command runs.
+            let nm_inst = { let guard = nm.lock().unwrap(); let inst = (*guard).clone(); inst };
+            if let Some(nm_inst) = nm_inst {
                 let res = if state {
                     rt.block_on(async { nm_inst.activate_vpn(&path).await })
                 } else {

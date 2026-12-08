@@ -66,6 +66,9 @@ pub struct VpnProfile {
     pub path: String,
     pub is_active: bool,
     pub is_external: bool,
+    /// Tunnel created by another app (xray, a VPN client, ...). NetworkManager
+    /// only mirrors it, so it can be shown but not switched on or off from here.
+    pub read_only: bool,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -894,6 +897,50 @@ impl NetworkManager {
         Vec::new()
     }
 
+    /// NetworkManager's `Flags` for a saved connection (0 if it can't be read).
+    /// Bit 4 = volatile, bit 8 = external (made for a device NM doesn't own).
+    async fn get_connection_flags(&self, path: &zbus::zvariant::OwnedObjectPath) -> u32 {
+        let reply = match self.conn
+            .call_method(
+                Some("org.freedesktop.NetworkManager"),
+                path,
+                Some("org.freedesktop.DBus.Properties"),
+                "Get",
+                &("org.freedesktop.NetworkManager.Settings.Connection", "Flags"),
+            )
+            .await
+        {
+            Ok(reply) => reply,
+            Err(_) => return 0,
+        };
+        let value: zbus::zvariant::OwnedValue = match reply.body().deserialize() {
+            Ok(value) => value,
+            Err(_) => return 0,
+        };
+        u32::try_from(&*value).unwrap_or(0)
+    }
+
+    /// The settings path an active connection was created from, or `None` if it
+    /// can't be read (for example because it just went away).
+    async fn active_connection_settings_path(&self, active: &zbus::zvariant::ObjectPath<'_>) -> Option<zbus::zvariant::OwnedObjectPath> {
+        let reply: zbus::zvariant::OwnedValue = self.conn
+            .call_method(
+                Some("org.freedesktop.NetworkManager"),
+                active,
+                Some("org.freedesktop.DBus.Properties"),
+                "Get",
+                &("org.freedesktop.NetworkManager.Connection.Active", "Connection"),
+            )
+            .await
+            .ok()?
+            .body()
+            .deserialize()
+            .ok()?;
+
+        let val: zbus::zvariant::Value = reply.into();
+        zbus::zvariant::OwnedObjectPath::try_from(val).ok()
+    }
+
     pub async fn get_vpn_profiles(&self) -> zbus::Result<Vec<VpnProfile>> {
         let reply: Vec<zbus::zvariant::OwnedObjectPath> = self.conn
             .call_method(
@@ -909,6 +956,9 @@ impl NetworkManager {
 
         let active_paths = self.get_active_connection_paths().await;
         let mut profiles = Vec::new();
+
+        let tailscale_installed = std::path::Path::new("/usr/bin/tailscale").exists()
+            || std::path::Path::new("/usr/local/bin/tailscale").exists();
 
         for path in reply {
             let conn_props = match self.get_connection_settings_raw(&path).await {
@@ -936,6 +986,17 @@ impl NetworkManager {
                                 })
                                 .unwrap_or_else(|| "Unknown VPN".to_string());
 
+                            // Tailscale's interface appears as a NetworkManager "tun" profile
+                            // that only exists while Tailscale is up. Switching it off would
+                            // delete it without stopping Tailscale and it could never be switched
+                            // back on, so hide it: the Tailscale entry below controls it properly.
+                            let interface = conn.get("interface-name")
+                                .and_then(|v| <&str>::try_from(&**v).ok())
+                                .unwrap_or("");
+                            if tailscale_installed && (name.starts_with("tailscale") || interface.starts_with("tailscale")) {
+                                continue;
+                            }
+
                             let mut is_active = false;
                             for active_path in &active_paths {
                                 let path_obj = match zbus::zvariant::ObjectPath::try_from(active_path.as_str()) {
@@ -943,25 +1004,22 @@ impl NetworkManager {
                                     Err(_) => continue,
                                 };
                                 
-                                let connection_path_reply: zbus::zvariant::OwnedValue = self.conn
-                                    .call_method(
-                                        Some("org.freedesktop.NetworkManager"),
-                                        &path_obj,
-                                        Some("org.freedesktop.DBus.Properties"),
-                                        "Get",
-                                        &("org.freedesktop.NetworkManager.Connection.Active", "Connection"),
-                                    )
-                                    .await?
-                                    .body()
-                                    .deserialize()?;
-                                
-                                let val: zbus::zvariant::Value = connection_path_reply.into();
-                                let active_conn_path = zbus::zvariant::OwnedObjectPath::try_from(val).unwrap();
+                                // A connection can vanish between listing and checking it; skip it
+                                // instead of failing the whole refresh.
+                                let active_conn_path = match self.active_connection_settings_path(&path_obj).await {
+                                    Some(p) => p,
+                                    None => continue,
+                                };
                                 if active_conn_path.as_str() == path.as_str() {
                                     is_active = true;
                                     break;
                                 }
                             }
+
+                            // Profiles NetworkManager mirrors for tunnels that other apps
+                            // created can't be brought back up from here, so they are read-only.
+                            let flags = self.get_connection_flags(&path).await;
+                            let read_only = flags & 0xC != 0;
 
                             profiles.push(VpnProfile {
                                 name,
@@ -969,6 +1027,7 @@ impl NetworkManager {
                                 path: path.to_string(),
                                 is_active,
                                 is_external: false,
+                                read_only,
                             });
                         }
                     }
@@ -993,6 +1052,7 @@ impl NetworkManager {
                 path: "external:riseup".to_string(),
                 is_active: is_tunnel_up,
                 is_external: true,
+                read_only: false,
             });
         }
 
@@ -1016,6 +1076,7 @@ impl NetworkManager {
                 path: "external:tailscale".to_string(),
                 is_active,
                 is_external: true,
+                read_only: false,
             });
         }
 
@@ -1039,6 +1100,7 @@ impl NetworkManager {
                 path: "external:mullvad".to_string(),
                 is_active,
                 is_external: true,
+                read_only: false,
             });
         }
 
@@ -1057,12 +1119,8 @@ impl NetworkManager {
                         .arg("nohup riseup-vpn -n -w --start-vpn on >/dev/null 2>&1 &")
                         .spawn();
                 }
-                "tailscale" => {
-                    let _ = std::process::Command::new("tailscale").arg("up").status();
-                }
-                "mullvad" => {
-                    let _ = std::process::Command::new("mullvad").arg("connect").status();
-                }
+                "tailscale" => run_external_command("tailscale", &["up"])?,
+                "mullvad" => run_external_command("mullvad", &["connect"])?,
                 _ => {}
             }
             return Ok(());
@@ -1098,12 +1156,8 @@ impl NetworkManager {
                         .arg("pkill riseup-vpn; sleep 1; pkexec /usr/sbin/bitmask-root firewall stop")
                         .status();
                 }
-                "tailscale" => {
-                    let _ = std::process::Command::new("tailscale").arg("down").status();
-                }
-                "mullvad" => {
-                    let _ = std::process::Command::new("mullvad").arg("disconnect").status();
-                }
+                "tailscale" => run_external_command("tailscale", &["down"])?,
+                "mullvad" => run_external_command("mullvad", &["disconnect"])?,
                 _ => {}
             }
             return Ok(());
@@ -1777,6 +1831,59 @@ impl NetworkManager {
             }
         }
         Ok(details)
+    }
+}
+
+/// Runs a VPN client command, returning its error output if it fails.
+/// Gives up after 20 seconds (for example while it waits for a browser login)
+/// so a stuck command can't freeze the app.
+fn run_external_command(program: &str, args: &[&str]) -> zbus::Result<()> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let description = format!("{} {}", program, args.join(" "));
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| zbus::Error::Failure(format!("Could not run `{}`: {}", description, e)))?;
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if status.success() {
+                    return Ok(());
+                }
+                let mut message = String::new();
+                if let Some(mut stderr) = child.stderr.take() {
+                    let _ = stderr.read_to_string(&mut message);
+                }
+                let message = message.trim();
+                return Err(zbus::Error::Failure(if message.is_empty() {
+                    format!("`{}` failed", description)
+                } else {
+                    format!("`{}` failed: {}", description, message)
+                }));
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(zbus::Error::Failure(format!(
+                        "`{}` timed out (it may be waiting for you to log in)",
+                        description
+                    )));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(e) => {
+                return Err(zbus::Error::Failure(format!("`{}` failed: {}", description, e)));
+            }
+        }
     }
 }
 
